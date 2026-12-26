@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var savedScheme = localStorage.getItem("color-scheme");
+      document.querySelector('meta[name="color-scheme"]').content = savedScheme === "light" || savedScheme === "dark" ? savedScheme : "light dark";
+    } catch (e) {}
+  </script>
+  <meta name="theme-color" content="#F2E6CE">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="PaperList">
+  <meta name="description" content="A tactile, offline-first shopping list that looks and feels like a real sheet of paper.">
+
+  <title>PaperList — Shopping List</title>
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kalam:wght@400;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-font="handwriting" data-size="normal" data-strike="hand">
+  <!-- Tactile paper grain and outer-edge-only vignette overlays -->
+  <div id="paper-grain" aria-hidden="true"></div>
+  <div id="paper-vignette" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <header class="sheet-header">
+      <div class="header-top">
+        <div class="title-block">
+          <h1 id="list-title" class="list-title">Weekend Groceries</h1>
+          <div class="header-meta">
+            <span id="item-counter" class="item-counter">4 left</span>
+            <button id="reminder-pill" type="button" class="reminder-pill reminder-pill--empty" aria-label="Set list reminder">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+              </svg>
+              <span id="reminder-pill-text">Add reminder</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Toggle light or dark parchment" title="Toggle theme">
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <span class="sr-only">Switch theme</span>
+          </button>
+
+          <button id="wake-lock-btn" type="button" class="icon-btn" aria-pressed="false" aria-label="Keep screen awake" title="Keep screen awake">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 18h6"/>
+              <path d="M10 22h4"/>
+              <path d="M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2z"/>
+            </svg>
+          </button>
+
+          <button id="actions-menu-btn" type="button" class="icon-btn" popovertarget="actions-menu" aria-label="List actions" title="List actions">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="2"/>
+              <circle cx="12" cy="12" r="2"/>
+              <circle cx="19" cy="12" r="2"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Horizontal List Switcher Pill Bar -->
+      <nav aria-label="Shopping lists">
+        <div id="list-switcher" class="list-switcher" role="tablist" aria-label="Switch list"></div>
+      </nav>
+    </header>
+
+    <!-- Optional Reorder Mode Bar -->
+    <div id="reorder-banner" class="mode-banner" hidden>
+      <span>Use the arrows to move items up or down.</span>
+      <button id="done-reorder-btn" type="button" class="btn btn--primary btn--sm">Done</button>
+    </div>
+
+    <!-- Main Flat Single-List Ruled Sheet -->
+    <main class="sheet-main">
+      <ul id="item-list" class="item-list" aria-label="Shopping list items"></ul>
+      <div id="empty-state" class="empty-state" hidden>
+        <p class="empty-state-title">Fresh sheet</p>
+        <p class="empty-state-text">Add an item below — try typing <strong>2x Milk</strong> or <strong>6 Apples</strong>.</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Sticky Bottom Quick-Add Bar -->
+  <div class="quick-add-bar">
+    <form id="quick-add-form" class="quick-add-form" autocomplete="off">
+      <label for="quick-add-input" class="sr-only">Add item to list</label>
+      <input
+        id="quick-add-input"
+        class="quick-add-input"
+        type="text"
+        inputmode="text"
+        enterkeyhint="done"
+        placeholder="Add item (e.g. 2x Milk)"
+        maxlength="140"
+      >
+      <button type="submit" class="quick-add-btn" aria-label="Add item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"/>
+        </svg>
+      </button>
+    </form>
+  </div>
+
+  <!-- List Actions Popover Menu -->
+  <ul id="actions-menu" class="actions-menu" popover aria-label="List actions">
+    <li>
+      <button type="button" class="menu-item-btn" data-action="reminder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+        <span>Reminder &amp; Calendar</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="reorder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 15l5 5 5-5M7 9l5-5 5 5"/>
+        </svg>
+        <span id="reorder-menu-label">Reorder Items</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="uncheck-all">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+          <path d="M3 3v5h5"/>
+        </svg>
+        <span>Uncheck All</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="clear-checked">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18"/>
+          <path d="M8 6V4h8v2"/>
+          <path d="M19 6l-1 14H6L5 6"/>
+        </svg>
+        <span>Clear Checked</span>
+      </button>
+    </li>
+    <li class="menu-divider" aria-hidden="true"></li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="duplicate-list">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+        <span>Duplicate List</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="rename-list">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"/>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+        </svg>
+        <span>Rename List</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn menu-item-btn--danger" data-action="delete-list">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18"/>
+          <path d="M8 6V4h8v2"/>
+          <path d="M19 6l-1 14H6L5 6"/>
+          <path d="M10 11v6M14 11v6"/>
+        </svg>
+        <span>Delete List</span>
+      </button>
+    </li>
+    <li class="menu-divider" aria-hidden="true"></li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span>Settings</span>
+      </button>
+    </li>
+  </ul>
+
+  <!-- Settings Sheet Dialog -->
+  <dialog id="settings-dialog" class="sheet-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="dialog-header">
+      <h1 id="settings-title" class="dialog-title">Paper &amp; Settings</h1>
+      <button type="button" class="icon-btn" data-close-dialog="settings-dialog" aria-label="Close settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="settings-section-label">
+        <span class="field-label">Paper Theme</span>
+        <div class="seg-group" role="group" aria-label="Paper theme">
+          <button type="button" class="seg-btn" data-setting="theme" data-value="system" id="theme-system-btn">System</button>
+          <button type="button" class="seg-btn" data-setting="theme" data-value="light">Light</button>
+          <button type="button" class="seg-btn" data-setting="theme" data-value="dark">Dark</button>
+        </div>
+      </div>
+
+      <div class="settings-section-label">
+        <span class="field-label">Font Style</span>
+        <div class="seg-group" role="group" aria-label="Font style">
+          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="handwriting">Handwriting</button>
+          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="print">Clean Print</button>
+        </div>
+      </div>
+
+      <div class="settings-section-label">
+        <span class="field-label">Text Size</span>
+        <div class="seg-group" role="group" aria-label="Text size">
+          <button type="button" class="seg-btn" data-setting="textSize" data-value="normal">Normal</button>
+          <button type="button" class="seg-btn" data-setting="textSize" data-value="large">Large</button>
+        </div>
+      </div>
+
+      <div class="settings-section-label">
+        <span class="field-label">Strikethrough Style</span>
+        <div class="seg-group" role="group" aria-label="Strikethrough style">
+          <button type="button" class="seg-btn" data-setting="strikeStyle" data-value="hand">Hand-drawn</button>
+          <button type="button" class="seg-btn" data-setting="strikeStyle" data-value="line">Crisp Line</button>
+        </div>
+      </div>
+
+      <div class="settings-section-label">
+        <span class="field-label">Offline Backup</span>
+        <div class="backup-actions">
+          <button id="export-json-btn" type="button" class="btn">Export JSON</button>
+          <button id="import-json-btn" type="button" class="btn">Import JSON</button>
+        </div>
+        <input id="import-json-input" type="file" accept="application/json,.json" hidden>
+        <p class="settings-hint">All lists stay on this device in localStorage. Export a JSON copy anytime to back up or move lists.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Reminder Modal Dialog (One Reminder Per List) -->
+  <dialog id="reminder-dialog" class="sheet-dialog" closedby="any" aria-labelledby="reminder-title">
+    <div class="dialog-header">
+      <h1 id="reminder-title" class="dialog-title">List Reminder</h1>
+      <button type="button" class="icon-btn" data-close-dialog="reminder-dialog" aria-label="Close reminder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <form id="reminder-form">
+      <div class="dialog-body">
+        <p class="dialog-desc">Set one reminder for <strong id="reminder-list-name">this list</strong>. Add it to your phone's Calendar for reliable offline alerts.</p>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">Date</span>
+            <input id="reminder-date" class="text-input" type="date" required autofocus>
+          </label>
+          <label class="field">
+            <span class="field-label">Time</span>
+            <input id="reminder-time" class="text-input" type="time" required>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">Short Note (optional)</span>
+          <input id="reminder-note" class="text-input" type="text" maxlength="160" placeholder="e.g. Stop by farmers market before 11">
+        </label>
+
+        <button id="export-ics-btn" type="button" class="btn">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2"/>
+            <path d="M16 2v4M8 2v4M3 10h18"/>
+          </svg>
+          <span>Add to Calendar (.ics)</span>
+        </button>
+      </div>
+
+      <div class="dialog-footer dialog-footer--split">
+        <button id="remove-reminder-btn" type="button" class="btn btn--danger" hidden>Remove Reminder</button>
+        <div style="display:flex; gap:8px; margin-left:auto;">
+          <button type="button" class="btn btn--ghost" data-close-dialog="reminder-dialog">Cancel</button>
+          <button type="submit" class="btn btn--primary">Save Reminder</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- New / Rename List Dialog -->
+  <dialog id="list-dialog" closedby="any" aria-labelledby="list-dialog-title">
+    <div class="dialog-header">
+      <h1 id="list-dialog-title" class="dialog-title">New List</h1>
+      <button type="button" class="icon-btn" data-close-dialog="list-dialog" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <form id="list-form">
+      <div class="dialog-body">
+        <label class="field">
+          <span class="field-label">List Name</span>
+          <input id="list-name-input" class="text-input" type="text" maxlength="60" placeholder="e.g. Farmers Market" required autofocus>
+        </label>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn btn--ghost" data-close-dialog="list-dialog">Cancel</button>
+        <button id="list-dialog-submit" type="submit" class="btn btn--primary">Create List</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Item Dialog -->
+  <dialog id="edit-item-dialog" closedby="any" aria-labelledby="edit-item-title">
+    <div class="dialog-header">
+      <h1 id="edit-item-title" class="dialog-title">Edit Item</h1>
+      <button type="button" class="icon-btn" data-close-dialog="edit-item-dialog" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <form id="edit-item-form">
+      <div class="dialog-body">
+        <label class="field">
+          <span class="field-label">Item</span>
+          <input id="edit-item-text" class="text-input" type="text" maxlength="140" required autofocus>
+        </label>
+        <label class="field">
+          <span class="field-label">Quantity (optional)</span>
+          <input id="edit-item-qty" class="text-input" type="text" maxlength="24" placeholder="e.g. 2x, 1 lb, 6">
+        </label>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn btn--ghost" data-close-dialog="edit-item-dialog">Cancel</button>
+        <button type="submit" class="btn btn--primary">Save Changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete List Dialog -->
+  <dialog id="confirm-delete-dialog" closedby="any" aria-labelledby="confirm-delete-title">
+    <div class="dialog-header">
+      <h1 id="confirm-delete-title" class="dialog-title">Delete this list?</h1>
+    </div>
+    <div class="dialog-body">
+      <p id="confirm-delete-desc" class="dialog-desc">This will permanently remove the list and its items from this device.</p>
+    </div>
+    <form method="dialog" class="dialog-footer">
+      <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+      <button type="submit" value="delete" class="btn btn--danger">Delete List</button>
+    </form>
+  </dialog>
+
+  <!-- Notifications Region: Manual Popover Undo Toast + Live Region Fallback -->
+  <div role="region" aria-label="Notifications">
+    <div id="undo-toast" class="toast" popover="manual">
+      <span id="toast-message" class="toast-message"></span>
+      <div class="toast-actions">
+        <button id="toast-undo-btn" type="button" class="toast-undo-btn" hidden>Undo</button>
+        <button type="button" class="toast-close-btn" popovertarget="undo-toast" popovertargetaction="hide" aria-label="Dismiss notification">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <p class="sr-only">Screen reader announcements</p>
+    <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
