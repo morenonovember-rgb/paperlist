@@ -1,18 +1,24 @@
-// PaperList — UI rendering, tactile shopping interactions, Wake Lock, reminders & PWA wiring
+// PaperList — Curated stationery UI, inline item tray, templates, autocomplete, haptics & pencil audio
 
 import {
-  COLOR_SCHEME_KEY,
+  INK_COLORS,
   STORAGE_KEY,
+  THEME_PRESET_KEY,
   addItem,
+  adjustItemQuantity,
   clearChecked,
   createList,
+  createListFromTemplate,
   deleteItem,
   deleteList,
+  deleteTemplate,
   duplicateList,
   editItem,
   exportStateJSON,
+  formatUncheckedPlainText,
   generateICS,
   getActiveList,
+  getAutocompleteSuggestions,
   getRemainingCount,
   importStateJSON,
   loadState,
@@ -22,7 +28,9 @@ import {
   reorderItem,
   restoreDeletedItem,
   restoreListItems,
+  saveListAsTemplate,
   setActiveList,
+  setItemColor,
   setListReminder,
   syncColorSchemeMeta,
   toggleItem,
@@ -30,7 +38,21 @@ import {
   updateSettings,
 } from './storage.js';
 
-// Subtle organic hand-drawn SVG strikethrough paths (rotated/picked deterministically by item ID)
+const THEME_META_COLORS = {
+  papyrus: '#F2E6CE',
+  charred: '#1E1915',
+  linen: '#FAF8F3',
+  legal: '#FBF3C4',
+};
+
+const INK_LABELS = {
+  charcoal: 'Default ink',
+  crimson: 'Crimson urgent ink',
+  forest: 'Forest green ink',
+  navy: 'Navy ink',
+};
+
+// Subtle organic hand-drawn SVG strikethrough paths
 const HAND_STRIKE_PATHS = [
   'M 1 7.5 Q 24 5.2, 50 7.1 T 99 6.6',
   'M 1 6.4 Q 29 8.8, 55 6.8 T 99 7.8',
@@ -46,10 +68,59 @@ function pickStrikePath(itemId) {
   return HAND_STRIKE_PATHS[Math.abs(hash) % HAND_STRIKE_PATHS.length];
 }
 
+// Offline Web Audio soft pencil/scribble feedback (muted by default)
+let audioCtx = null;
+function playPencilFeedback(checkingOff) {
+  // Subtle mobile haptic on check-off
+  if (checkingOff && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(10);
+    } catch {
+      // ignore unsupported/blocked vibration
+    }
+  }
+  if (!state.settings.soundEnabled) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!audioCtx) audioCtx = new AudioCtx();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    const duration = checkingOff ? 0.13 : 0.06;
+    const sampleRate = audioCtx.sampleRate;
+    const buffer = audioCtx.createBuffer(1, Math.floor(sampleRate * duration), sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i += 1) {
+      const env = Math.sin((Math.PI * i) / data.length);
+      data[i] = (Math.random() * 2 - 1) * env * 0.25;
+    }
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = checkingOff ? 2200 : 1500;
+    filter.Q.value = 1.6;
+
+    const gain = audioCtx.createGain();
+    gain.gain.value = checkingOff ? 0.16 : 0.09;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    src.start();
+  } catch {
+    // Non-fatal audio failure
+  }
+}
+
 // App State
 let state = loadState();
+let selectedItemId = null;
 let reorderMode = false;
-let listDialogMode = 'create'; // 'create' | 'rename'
+let listDialogMode = 'create'; // 'create' | 'rename' | 'template'
 let editingItemId = null;
 let wakeLockSentinel = null;
 let toastTimer = null;
@@ -60,11 +131,11 @@ let toastFocusReturn = null;
 const els = {
   body: document.body,
   themeColorMeta: document.querySelector('meta[name="theme-color"]'),
-  colorSchemeMeta: document.querySelector('meta[name="color-scheme"]'),
   listTitle: document.getElementById('list-title'),
   itemCounter: document.getElementById('item-counter'),
   reminderPill: document.getElementById('reminder-pill'),
   reminderPillText: document.getElementById('reminder-pill-text'),
+  copyUncheckedBtn: document.getElementById('copy-unchecked-btn'),
   themeToggleBtn: document.getElementById('theme-toggle-btn'),
   wakeLockBtn: document.getElementById('wake-lock-btn'),
   actionsMenu: document.getElementById('actions-menu'),
@@ -74,15 +145,20 @@ const els = {
   listSwitcher: document.getElementById('list-switcher'),
   itemList: document.getElementById('item-list'),
   emptyState: document.getElementById('empty-state'),
+  autocompleteBar: document.getElementById('autocomplete-bar'),
   quickAddForm: document.getElementById('quick-add-form'),
   quickAddInput: document.getElementById('quick-add-input'),
 
   // Dialogs
   settingsDialog: document.getElementById('settings-dialog'),
-  themeSystemBtn: document.getElementById('theme-system-btn'),
   exportJsonBtn: document.getElementById('export-json-btn'),
   importJsonBtn: document.getElementById('import-json-btn'),
   importJsonInput: document.getElementById('import-json-input'),
+
+  templatesDialog: document.getElementById('templates-dialog'),
+  templateList: document.getElementById('template-list'),
+  templateEmpty: document.getElementById('template-empty'),
+  saveCurrentTemplateBtn: document.getElementById('save-current-template-btn'),
 
   reminderDialog: document.getElementById('reminder-dialog'),
   reminderForm: document.getElementById('reminder-form'),
@@ -114,21 +190,8 @@ const els = {
   srLive: document.getElementById('sr-live'),
 };
 
-const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
-
-function getSystemScheme() {
-  return darkMedia.matches ? 'dark' : 'light';
-}
-
-function getEffectiveScheme() {
-  if (state.settings.theme === 'dark' || state.settings.theme === 'light') {
-    return state.settings.theme;
-  }
-  return getSystemScheme();
-}
-
 function applyAppearance() {
-  const { theme, fontStyle, textSize, strikeStyle } = state.settings;
+  const { theme, fontStyle, textSize, strikeStyle, soundEnabled } = state.settings;
   syncColorSchemeMeta(theme);
   els.body.dataset.font = fontStyle;
   els.body.dataset.size = textSize;
@@ -137,20 +200,16 @@ function applyAppearance() {
   els.reorderBanner.hidden = !reorderMode;
   els.reorderMenuLabel.textContent = reorderMode ? 'Done Reordering' : 'Reorder Items';
 
-  const effective = getEffectiveScheme();
   if (els.themeColorMeta) {
-    els.themeColorMeta.setAttribute('content', effective === 'dark' ? '#1E1915' : '#F2E6CE');
+    els.themeColorMeta.setAttribute('content', THEME_META_COLORS[theme] || '#F2E6CE');
   }
 
-  // Update System button label to clarify current OS scheme
-  const sysLabel = getSystemScheme() === 'dark' ? 'Dark' : 'Light';
-  els.themeSystemBtn.textContent = `System (${sysLabel})`;
-
-  // Sync segmented button states inside Settings dialog
-  for (const btn of els.settingsDialog.querySelectorAll('.seg-btn')) {
+  // Sync theme cards & segmented controls in Settings
+  for (const btn of els.settingsDialog.querySelectorAll('[data-setting]')) {
     const key = btn.dataset.setting;
     const val = btn.dataset.value;
-    btn.setAttribute('aria-pressed', state.settings[key] === val ? 'true' : 'false');
+    const activeVal = key === 'soundEnabled' ? String(Boolean(soundEnabled)) : String(state.settings[key]);
+    btn.setAttribute('aria-pressed', activeVal === val ? 'true' : 'false');
   }
 }
 
@@ -177,15 +236,9 @@ function getReminderStatus(reminder) {
     };
   }
   if (sameDay) {
-    return {
-      kind: 'today',
-      label: `Today ${timeLabel}${suffix}`,
-    };
+    return { kind: 'today', label: `Today ${timeLabel}${suffix}` };
   }
-  return {
-    kind: 'upcoming',
-    label: `${dateLabel}, ${timeLabel}${suffix}`,
-  };
+  return { kind: 'upcoming', label: `${dateLabel}, ${timeLabel}${suffix}` };
 }
 
 function renderReminderPill(list) {
@@ -228,6 +281,7 @@ function renderListSwitcher(activeList) {
     btn.addEventListener('click', () => {
       if (list.id === state.activeListId) return;
       reorderMode = false;
+      selectedItemId = null;
       state = setActiveList(state, list.id);
       render();
     });
@@ -282,7 +336,6 @@ function attachDragHandle(handle, li, itemId, listId) {
     offsetY += dy;
     li.style.transform = `translateY(${offsetY}px) scale(1.015)`;
 
-    // Swap with previous sibling when dragged past its midpoint
     const prev = li.previousElementSibling;
     if (prev) {
       const prevRect = prev.getBoundingClientRect();
@@ -294,7 +347,6 @@ function attachDragHandle(handle, li, itemId, listId) {
       }
     }
 
-    // Swap with next sibling when dragged past its midpoint
     const next = li.nextElementSibling;
     if (next) {
       const nextRect = next.getBoundingClientRect();
@@ -329,9 +381,16 @@ function attachDragHandle(handle, li, itemId, listId) {
 }
 
 function renderItemRow(item, index, totalCount, listId) {
+  const isSelected = selectedItemId === item.id;
   const li = document.createElement('li');
-  li.className = item.checked ? 'item-row is-checked' : 'item-row';
+  li.className = 'item-row';
+  if (item.checked) li.classList.add('is-checked');
+  if (isSelected) li.classList.add('is-selected');
   li.dataset.itemId = item.id;
+  li.dataset.color = item.color || 'charcoal';
+
+  const mainLine = document.createElement('div');
+  mainLine.className = 'item-main-line';
 
   // Tactile 6-dot drag handle
   const dragHandle = document.createElement('button');
@@ -346,30 +405,52 @@ function renderItemRow(item, index, totalCount, listId) {
     '</svg>';
   attachDragHandle(dragHandle, li, item.id, listId);
 
-  // Full-row toggle button
-  const toggleBtn = document.createElement('button');
-  toggleBtn.type = 'button';
-  toggleBtn.className = 'item-toggle';
-  toggleBtn.setAttribute('aria-pressed', item.checked ? 'true' : 'false');
-  const qtyTextForAria = item.quantity ? `${item.quantity} ` : '';
-  toggleBtn.setAttribute(
+  // Dedicated checkbox tap target: instant check/uncheck in place with haptic/audio
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'item-check-btn';
+  checkBtn.setAttribute('aria-pressed', item.checked ? 'true' : 'false');
+  const qtyAria = item.quantity ? `${item.quantity} ` : '';
+  checkBtn.setAttribute(
     'aria-label',
-    `${item.checked ? 'Uncheck' : 'Check'} ${qtyTextForAria}${item.text}`
+    `${item.checked ? 'Uncheck' : 'Check'} ${qtyAria}${item.text}`
   );
-
   const checkBox = document.createElement('span');
   checkBox.className = 'item-check';
   checkBox.setAttribute('aria-hidden', 'true');
   checkBox.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  checkBtn.appendChild(checkBox);
 
-  const content = document.createElement('span');
-  content.className = 'item-content';
+  checkBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state = toggleItem(state, listId, item.id);
+    const updatedList = getActiveList(state);
+    const updatedItem = updatedList.items.find((it) => it.id === item.id);
+    if (updatedItem) {
+      playPencilFeedback(updatedItem.checked);
+      li.classList.toggle('is-checked', updatedItem.checked);
+      checkBtn.setAttribute('aria-pressed', updatedItem.checked ? 'true' : 'false');
+      checkBtn.setAttribute(
+        'aria-label',
+        `${updatedItem.checked ? 'Uncheck' : 'Check'} ${qtyAria}${updatedItem.text}`
+      );
+      updateCountsOnly(updatedList);
+    } else {
+      render();
+    }
+  });
+
+  // Main item text area: tapping toggles the clean inline tray (ink swatches, qty +/-, edit, delete)
+  const selectBtn = document.createElement('button');
+  selectBtn.type = 'button';
+  selectBtn.className = 'item-select-btn';
+  selectBtn.setAttribute('aria-expanded', isSelected ? 'true' : 'false');
 
   if (item.quantity) {
     const qty = document.createElement('span');
     qty.className = 'item-qty';
     qty.textContent = item.quantity;
-    content.appendChild(qty);
+    selectBtn.appendChild(qty);
   }
 
   const textWrap = document.createElement('span');
@@ -391,65 +472,27 @@ function renderItemRow(item, index, totalCount, listId) {
   strikeSvg.appendChild(path);
   textWrap.appendChild(strikeSvg);
 
-  content.appendChild(textWrap);
-  toggleBtn.append(checkBox, content);
+  selectBtn.appendChild(textWrap);
 
-  toggleBtn.addEventListener('click', () => {
-    state = toggleItem(state, listId, item.id);
-    // Toggle strictly in place for silky strikethrough animation without rebuilding row
-    const updatedList = getActiveList(state);
-    const updatedItem = updatedList.items.find((it) => it.id === item.id);
-    if (updatedItem) {
-      li.classList.toggle('is-checked', updatedItem.checked);
-      toggleBtn.setAttribute('aria-pressed', updatedItem.checked ? 'true' : 'false');
-      toggleBtn.setAttribute(
-        'aria-label',
-        `${updatedItem.checked ? 'Uncheck' : 'Check'} ${qtyTextForAria}${updatedItem.text}`
-      );
-      updateCountsOnly(updatedList);
-    } else {
-      render();
-    }
-  });
-
-  // Right-side subtle controls (edit/delete or up/down reorder)
-  const actions = document.createElement('div');
-  actions.className = 'item-actions';
-
-  const defaultControls = document.createElement('div');
-  defaultControls.className = 'default-row-controls';
-  defaultControls.style.display = 'flex';
-  defaultControls.style.alignItems = 'center';
-
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'row-action-btn';
-  editBtn.setAttribute('aria-label', `Edit ${item.text}`);
-  editBtn.appendChild(createSvgIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>'));
-  editBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openEditItemDialog(item);
-  });
-
-  const delBtn = document.createElement('button');
-  delBtn.type = 'button';
-  delBtn.className = 'row-action-btn row-action-btn--delete';
-  delBtn.setAttribute('aria-label', `Delete ${item.text}`);
-  delBtn.appendChild(createSvgIcon('<path d="M18 6L6 18M6 6l12 12"/>'));
-  delBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const { state: nextState, snapshot } = deleteItem(state, listId, item.id);
-    state = nextState;
+  const toggleSelected = () => {
+    selectedItemId = selectedItemId === item.id ? null : item.id;
     render();
-    if (snapshot) {
-      showToast(`Removed "${snapshot.item.text}"`, () => {
-        state = restoreDeletedItem(state, snapshot.listId, snapshot.item, snapshot.index);
-        render();
-      });
-    }
-  });
+  };
+  selectBtn.addEventListener('click', toggleSelected);
 
-  defaultControls.append(editBtn, delBtn);
+  // Subtle right-side expand chevron OR reorder arrows
+  const rowEnd = document.createElement('div');
+  rowEnd.className = 'item-row-end';
+
+  const expandBtn = document.createElement('button');
+  expandBtn.type = 'button';
+  expandBtn.className = 'row-expand-btn';
+  expandBtn.setAttribute('aria-label', `${isSelected ? 'Hide' : 'Show'} options for ${item.text}`);
+  expandBtn.appendChild(createSvgIcon('<path d="M6 9l6 6 6-6"/>'));
+  expandBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleSelected();
+  });
 
   const reorderControls = document.createElement('div');
   reorderControls.className = 'reorder-controls';
@@ -479,9 +522,108 @@ function renderItemRow(item, index, totalCount, listId) {
   });
 
   reorderControls.append(upBtn, downBtn);
-  actions.append(defaultControls, reorderControls);
+  rowEnd.append(expandBtn, reorderControls);
 
-  li.append(dragHandle, toggleBtn, actions);
+  mainLine.append(dragHandle, checkBtn, selectBtn, rowEnd);
+
+  // Inline Utility Tray (hidden until item is tapped/selected)
+  const tray = document.createElement('div');
+  tray.className = 'item-tray';
+
+  // 4 fixed ink swatches
+  const swatches = document.createElement('div');
+  swatches.className = 'ink-swatches';
+  swatches.setAttribute('role', 'group');
+  swatches.setAttribute('aria-label', 'Highlight ink color');
+
+  for (const colorKey of INK_COLORS) {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'swatch-btn';
+    sw.dataset.color = colorKey;
+    sw.setAttribute('aria-label', INK_LABELS[colorKey]);
+    sw.setAttribute('aria-pressed', (item.color || 'charcoal') === colorKey ? 'true' : 'false');
+    sw.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state = setItemColor(state, listId, item.id, colorKey);
+      li.dataset.color = colorKey;
+      for (const s of swatches.querySelectorAll('.swatch-btn')) {
+        s.setAttribute('aria-pressed', s.dataset.color === colorKey ? 'true' : 'false');
+      }
+    });
+    swatches.appendChild(sw);
+  }
+
+  // Right side of tray: subtle - / + qty stepper + Edit + Delete
+  const trayRight = document.createElement('div');
+  trayRight.className = 'tray-right';
+
+  const stepper = document.createElement('div');
+  stepper.className = 'qty-stepper';
+  stepper.setAttribute('role', 'group');
+  stepper.setAttribute('aria-label', 'Quantity controls');
+
+  const minusBtn = document.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.className = 'qty-step-btn';
+  minusBtn.textContent = '−';
+  minusBtn.setAttribute('aria-label', 'Decrease quantity');
+  minusBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state = adjustItemQuantity(state, listId, item.id, -1);
+    render();
+  });
+
+  const qtyVal = document.createElement('span');
+  qtyVal.className = 'qty-step-val';
+  qtyVal.textContent = item.quantity || 'qty';
+
+  const plusBtn = document.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.className = 'qty-step-btn';
+  plusBtn.textContent = '+';
+  plusBtn.setAttribute('aria-label', 'Increase quantity');
+  plusBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state = adjustItemQuantity(state, listId, item.id, 1);
+    render();
+  });
+
+  stepper.append(minusBtn, qtyVal, plusBtn);
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'row-action-btn';
+  editBtn.setAttribute('aria-label', `Edit ${item.text}`);
+  editBtn.appendChild(createSvgIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>'));
+  editBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openEditItemDialog(item);
+  });
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'row-action-btn row-action-btn--delete';
+  delBtn.setAttribute('aria-label', `Delete ${item.text}`);
+  delBtn.appendChild(createSvgIcon('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>'));
+  delBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    selectedItemId = null;
+    const { state: nextState, snapshot } = deleteItem(state, listId, item.id);
+    state = nextState;
+    render();
+    if (snapshot) {
+      showToast(`Removed "${snapshot.item.text}"`, () => {
+        state = restoreDeletedItem(state, snapshot.listId, snapshot.item, snapshot.index);
+        render();
+      });
+    }
+  });
+
+  trayRight.append(stepper, editBtn, delBtn);
+  tray.append(swatches, trayRight);
+
+  li.append(mainLine, tray);
   return li;
 }
 
@@ -502,9 +644,102 @@ function updateCountsOnly(activeList) {
   }
 }
 
+function renderAutocomplete() {
+  const query = els.quickAddInput.value;
+  const suggestions = getAutocompleteSuggestions(state.history, query, 5);
+  if (suggestions.length === 0) {
+    els.autocompleteBar.hidden = true;
+    els.autocompleteBar.replaceChildren();
+    return;
+  }
+
+  const parsed = parseQuickAdd(query);
+  const frag = document.createDocumentFragment();
+  for (const suggestion of suggestions) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'ac-chip';
+    chip.textContent = parsed.quantity ? `${parsed.quantity} ${suggestion}` : suggestion;
+    chip.addEventListener('click', () => {
+      const activeList = getActiveList(state);
+      state = addItem(state, activeList.id, {
+        text: suggestion,
+        quantity: parsed.quantity || '',
+      });
+      els.quickAddInput.value = '';
+      renderAutocomplete();
+      render();
+      els.quickAddInput.focus();
+      const lastRow = els.itemList.lastElementChild;
+      if (lastRow) lastRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    frag.appendChild(chip);
+  }
+  els.autocompleteBar.replaceChildren(frag);
+  els.autocompleteBar.hidden = false;
+}
+
+function renderTemplatesDialog() {
+  const templates = state.templates || [];
+  if (templates.length === 0) {
+    els.templateList.replaceChildren();
+    els.templateEmpty.hidden = false;
+    return;
+  }
+  els.templateEmpty.hidden = true;
+  const frag = document.createDocumentFragment();
+  for (const tpl of templates) {
+    const li = document.createElement('li');
+    li.className = 'template-row';
+
+    const info = document.createElement('div');
+    info.className = 'template-info';
+    const name = document.createElement('div');
+    name.className = 'template-name';
+    name.textContent = tpl.name;
+    const meta = document.createElement('div');
+    meta.className = 'template-meta';
+    meta.textContent = `${tpl.items.length} item${tpl.items.length === 1 ? '' : 's'}`;
+    info.append(name, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'template-actions';
+
+    const useBtn = document.createElement('button');
+    useBtn.type = 'button';
+    useBtn.className = 'btn btn--primary btn--sm';
+    useBtn.textContent = 'Use';
+    useBtn.addEventListener('click', () => {
+      state = createListFromTemplate(state, tpl.id);
+      selectedItemId = null;
+      els.templatesDialog.close();
+      render();
+      showToast(`Created "${tpl.name}" from template`);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'row-action-btn row-action-btn--delete';
+    delBtn.setAttribute('aria-label', `Delete template ${tpl.name}`);
+    delBtn.appendChild(createSvgIcon('<path d="M18 6L6 18M6 6l12 12"/>'));
+    delBtn.addEventListener('click', () => {
+      state = deleteTemplate(state, tpl.id);
+      renderTemplatesDialog();
+    });
+
+    actions.append(useBtn, delBtn);
+    li.append(info, actions);
+    frag.appendChild(li);
+  }
+  els.templateList.replaceChildren(frag);
+}
+
 function render() {
   applyAppearance();
   const activeList = getActiveList(state);
+  if (selectedItemId && !activeList.items.some((i) => i.id === selectedItemId)) {
+    selectedItemId = null;
+  }
   els.listTitle.textContent = activeList.name;
   document.title = `${activeList.name} — PaperList`;
   renderReminderPill(activeList);
@@ -542,12 +777,10 @@ function anyModalOpen() {
 }
 
 function showToast(message, onUndo = null) {
-  // Suppress background toasts while a modal dialog is open
   if (anyModalOpen()) {
     announce(message);
     return;
   }
-
   clearTimeout(toastTimer);
   undoHandler = typeof onUndo === 'function' ? onUndo : null;
   els.toastMessage.textContent = message;
@@ -556,9 +789,7 @@ function showToast(message, onUndo = null) {
 
   try {
     if (typeof els.undoToast.showPopover === 'function') {
-      if (!els.undoToast.matches(':popover-open')) {
-        els.undoToast.showPopover();
-      }
+      if (!els.undoToast.matches(':popover-open')) els.undoToast.showPopover();
     } else {
       els.undoToast.classList.add(':popover-open');
     }
@@ -573,7 +804,6 @@ function showToast(message, onUndo = null) {
 function scheduleToastDismiss() {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    // Pause auto-dismiss while focus or pointer is inside the toast
     if (els.undoToast.contains(document.activeElement) || els.undoToast.matches(':hover')) {
       scheduleToastDismiss();
       return;
@@ -612,15 +842,50 @@ function closeActionsMenu() {
   }
 }
 
-// Two-state header theme toggle per Modern Web Guidance
+// Header quick theme toggle: flips between Charred Dark and last selected light stationery preset
 function toggleThemeQuick() {
-  const rendered = getEffectiveScheme();
-  const target = rendered === 'dark' ? 'light' : 'dark';
-  const system = getSystemScheme();
-  // If target matches system preference, revert to 'system' instead of pinning
-  const nextTheme = target === system ? 'system' : target;
+  const nextTheme =
+    state.settings.theme === 'charred' ? state.settings.lastLightTheme || 'papyrus' : 'charred';
   state = updateSettings(state, { theme: nextTheme });
   applyAppearance();
+}
+
+// Plain-text share/copy of all remaining unchecked items
+async function copyUncheckedItems() {
+  const activeList = getActiveList(state);
+  const text = formatUncheckedPlainText(activeList);
+  if (!text) {
+    showToast('No unchecked items to copy');
+    return;
+  }
+
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+  }
+
+  const remaining = getRemainingCount(activeList);
+  showToast(copied ? `Copied ${remaining} unchecked item${remaining === 1 ? '' : 's'}` : 'Could not access clipboard');
 }
 
 // Screen Wake Lock API with graceful fallback
@@ -658,7 +923,11 @@ async function toggleWakeLock() {
 }
 
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && els.wakeLockBtn.getAttribute('aria-pressed') === 'true' && !wakeLockSentinel) {
+  if (
+    document.visibilityState === 'visible' &&
+    els.wakeLockBtn.getAttribute('aria-pressed') === 'true' &&
+    !wakeLockSentinel
+  ) {
     try {
       wakeLockSentinel = await navigator.wakeLock.request('screen');
     } catch {
@@ -687,6 +956,16 @@ function openRenameListDialog() {
   els.listNameInput.select();
 }
 
+function openSaveTemplateDialog() {
+  const activeList = getActiveList(state);
+  listDialogMode = 'template';
+  els.listDialogTitle.textContent = 'Save as Template';
+  els.listDialogSubmit.textContent = 'Save Template';
+  els.listNameInput.value = activeList.name;
+  els.listDialog.showModal();
+  els.listNameInput.select();
+}
+
 function openEditItemDialog(item) {
   editingItemId = item.id;
   els.editItemText.value = item.text;
@@ -705,7 +984,6 @@ function openReminderDialog() {
     els.reminderNote.value = activeList.reminder.note || '';
     els.removeReminderBtn.hidden = false;
   } else {
-    // Default to tomorrow at 09:00
     const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const pad = (n) => String(n).padStart(2, '0');
     els.reminderDate.value = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
@@ -736,6 +1014,7 @@ function sanitizeFilename(name) {
 }
 
 // Event Listeners
+els.copyUncheckedBtn.addEventListener('click', copyUncheckedItems);
 els.themeToggleBtn.addEventListener('click', toggleThemeQuick);
 els.wakeLockBtn.addEventListener('click', toggleWakeLock);
 els.reminderPill.addEventListener('click', openReminderDialog);
@@ -744,7 +1023,6 @@ els.doneReorderBtn.addEventListener('click', () => {
   applyAppearance();
 });
 
-// Close buttons inside dialogs
 for (const btn of document.querySelectorAll('[data-close-dialog]')) {
   btn.addEventListener('click', () => {
     const target = document.getElementById(btn.dataset.closeDialog);
@@ -752,7 +1030,6 @@ for (const btn of document.querySelectorAll('[data-close-dialog]')) {
   });
 }
 
-// Undo toast events
 els.toastUndoBtn.addEventListener('click', () => {
   if (typeof undoHandler === 'function') {
     const fn = undoHandler;
@@ -767,7 +1044,9 @@ els.undoToast.addEventListener('focusout', (e) => {
   }
 });
 
-// Quick-add form
+// Quick-add input & autocomplete
+els.quickAddInput.addEventListener('input', renderAutocomplete);
+
 els.quickAddForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const parsed = parseQuickAdd(els.quickAddInput.value);
@@ -775,8 +1054,8 @@ els.quickAddForm.addEventListener('submit', (e) => {
   const activeList = getActiveList(state);
   state = addItem(state, activeList.id, parsed);
   els.quickAddInput.value = '';
+  renderAutocomplete();
   render();
-  // Keep focus ready for rapid entry on desktop or mobile
   els.quickAddInput.focus();
   const lastRow = els.itemList.lastElementChild;
   if (lastRow) {
@@ -792,11 +1071,15 @@ els.actionsMenu.addEventListener('click', (e) => {
   const activeList = getActiveList(state);
   closeActionsMenu();
 
-  if (action === 'reminder') {
+  if (action === 'copy-unchecked') {
+    copyUncheckedItems();
+  } else if (action === 'reminder') {
     openReminderDialog();
   } else if (action === 'reorder') {
     reorderMode = !reorderMode;
+    if (reorderMode) selectedItemId = null;
     applyAppearance();
+    render();
   } else if (action === 'uncheck-all') {
     const { state: nextState, changedCount, snapshot } = uncheckAll(state, activeList.id);
     state = nextState;
@@ -807,20 +1090,25 @@ els.actionsMenu.addEventListener('click', (e) => {
         render();
       });
     } else {
-      showToast('No checked items to uncheck');
+      showToast('No completed items to uncheck');
     }
   } else if (action === 'clear-checked') {
     const { state: nextState, removedCount, snapshot } = clearChecked(state, activeList.id);
     state = nextState;
     render();
     if (removedCount > 0 && snapshot) {
-      showToast(`Cleared ${removedCount} checked item${removedCount === 1 ? '' : 's'}`, () => {
+      showToast(`Cleared ${removedCount} completed item${removedCount === 1 ? '' : 's'}`, () => {
         state = restoreListItems(state, snapshot.listId, snapshot.previousItems);
         render();
       });
     } else {
-      showToast('No checked items to clear');
+      showToast('No completed items to clear');
     }
+  } else if (action === 'save-template') {
+    openSaveTemplateDialog();
+  } else if (action === 'open-templates') {
+    renderTemplatesDialog();
+    els.templatesDialog.showModal();
   } else if (action === 'duplicate-list') {
     state = duplicateList(state, activeList.id);
     render();
@@ -839,7 +1127,11 @@ els.actionsMenu.addEventListener('click', (e) => {
   }
 });
 
-// Confirm Delete List dialog close handler (always reset returnValue)
+els.saveCurrentTemplateBtn.addEventListener('click', () => {
+  els.templatesDialog.close();
+  openSaveTemplateDialog();
+});
+
 els.confirmDeleteDialog.addEventListener('close', () => {
   const action = els.confirmDeleteDialog.returnValue;
   els.confirmDeleteDialog.returnValue = '';
@@ -847,26 +1139,32 @@ els.confirmDeleteDialog.addEventListener('close', () => {
     const activeList = getActiveList(state);
     const deletedName = activeList.name;
     state = deleteList(state, activeList.id);
+    selectedItemId = null;
     render();
     showToast(`Deleted "${deletedName}"`);
   }
 });
 
-// New / Rename List submit
 els.listForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const name = els.listNameInput.value.trim();
   if (!name) return;
   if (listDialogMode === 'rename') {
     state = renameList(state, getActiveList(state).id, name);
+    els.listDialog.close();
+    render();
+  } else if (listDialogMode === 'template') {
+    state = saveListAsTemplate(state, getActiveList(state).id, name);
+    els.listDialog.close();
+    showToast(`Saved template "${name}"`);
   } else {
     state = createList(state, name);
+    selectedItemId = null;
+    els.listDialog.close();
+    render();
   }
-  els.listDialog.close();
-  render();
 });
 
-// Edit Item submit
 els.editItemForm.addEventListener('submit', (e) => {
   e.preventDefault();
   if (!editingItemId) return;
@@ -881,24 +1179,21 @@ els.editItemForm.addEventListener('submit', (e) => {
   render();
 });
 
-// Reminder form submit
 els.reminderForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const activeList = getActiveList(state);
-  const reminder = {
+  state = setListReminder(state, activeList.id, {
     date: els.reminderDate.value,
     time: els.reminderTime.value,
     note: els.reminderNote.value.trim(),
-  };
-  state = setListReminder(state, activeList.id, reminder);
+  });
   els.reminderDialog.close();
   render();
   showToast('Reminder saved');
 });
 
 els.removeReminderBtn.addEventListener('click', () => {
-  const activeList = getActiveList(state);
-  state = setListReminder(state, activeList.id, null);
+  state = setListReminder(state, getActiveList(state).id, null);
   els.reminderDialog.close();
   render();
   showToast('Reminder removed');
@@ -912,13 +1207,11 @@ els.exportIcsBtn.addEventListener('click', () => {
     return;
   }
   const activeList = getActiveList(state);
-  const reminder = {
+  state = setListReminder(state, activeList.id, {
     date,
     time,
     note: els.reminderNote.value.trim(),
-  };
-  // Persist the reminder before exporting so the badge matches the downloaded event
-  state = setListReminder(state, activeList.id, reminder);
+  });
   const updatedList = getActiveList(state);
   const ics = generateICS(updatedList);
   triggerDownload(`${sanitizeFilename(updatedList.name)}-reminder.ics`, ics, 'text/calendar;charset=utf-8');
@@ -929,12 +1222,15 @@ els.exportIcsBtn.addEventListener('click', () => {
 
 // Settings controls
 els.settingsDialog.addEventListener('click', (e) => {
-  const btn = e.target.closest('.seg-btn');
+  const btn = e.target.closest('[data-setting]');
   if (!btn) return;
   const key = btn.dataset.setting;
-  const value = btn.dataset.value;
+  const value = key === 'soundEnabled' ? btn.dataset.value === 'true' : btn.dataset.value;
   state = updateSettings(state, { [key]: value });
   applyAppearance();
+  if (key === 'soundEnabled' && value) {
+    playPencilFeedback(true);
+  }
 });
 
 els.exportJsonBtn.addEventListener('click', () => {
@@ -956,6 +1252,7 @@ els.importJsonInput.addEventListener('change', async (e) => {
   try {
     const text = await file.text();
     state = importStateJSON(text);
+    selectedItemId = null;
     els.settingsDialog.close();
     render();
     showToast(`Imported ${state.lists.length} list${state.lists.length === 1 ? '' : 's'}`);
@@ -982,13 +1279,8 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   }
 }
 
-// Keep OS theme changes and cross-tab edits synced
-darkMedia.addEventListener('change', () => {
-  applyAppearance();
-});
-
 window.addEventListener('storage', (e) => {
-  if (e.key === STORAGE_KEY || e.key === COLOR_SCHEME_KEY) {
+  if (e.key === STORAGE_KEY || e.key === THEME_PRESET_KEY) {
     state = loadState();
     render();
   }
@@ -998,10 +1290,11 @@ window.addEventListener('storage', (e) => {
 render();
 
 // Register offline-first Service Worker
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+if (
+  'serviceWorker' in navigator &&
+  (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Non-fatal in preview contexts that restrict SW
-    });
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }

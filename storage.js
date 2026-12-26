@@ -1,18 +1,25 @@
-// PaperList — localStorage-backed state store, schema versioning, backup & ICS export
+// PaperList — localStorage-backed state store, schema versioning, templates, history, backup & ICS export
 
 export const STORAGE_KEY = 'paperlist_state_v1';
 export const COLOR_SCHEME_KEY = 'color-scheme';
-export const SCHEMA_VERSION = 1;
+export const THEME_PRESET_KEY = 'paperlist-theme';
+export const SCHEMA_VERSION = 2;
+
+export const LIGHT_THEMES = ['papyrus', 'linen', 'legal'];
+export const ALL_THEMES = ['papyrus', 'charred', 'linen', 'legal'];
+export const INK_COLORS = ['charcoal', 'crimson', 'forest', 'navy'];
+export const FONT_STYLES = ['handwriting', 'marker', 'sans'];
+export const TEXT_SIZES = ['s', 'm', 'l'];
+const MAX_HISTORY = 150;
 
 // In-memory fallback when localStorage is unavailable or throws (e.g. quota / blocked storage)
-let memoryFallback = null;
-let colorSchemeMemoryFallback = null;
+const memoryStore = new Map();
 
 function safeGetItem(key) {
   try {
     return window.localStorage.getItem(key);
   } catch {
-    return key === COLOR_SCHEME_KEY ? colorSchemeMemoryFallback : memoryFallback;
+    return memoryStore.has(key) ? memoryStore.get(key) : null;
   }
 }
 
@@ -21,25 +28,7 @@ function safeSetItem(key, value) {
     window.localStorage.setItem(key, value);
     return true;
   } catch {
-    if (key === COLOR_SCHEME_KEY) {
-      colorSchemeMemoryFallback = value;
-    } else {
-      memoryFallback = value;
-    }
-    return false;
-  }
-}
-
-function safeRemoveItem(key) {
-  try {
-    window.localStorage.removeItem(key);
-    return true;
-  } catch {
-    if (key === COLOR_SCHEME_KEY) {
-      colorSchemeMemoryFallback = null;
-    } else {
-      memoryFallback = null;
-    }
+    memoryStore.set(key, value);
     return false;
   }
 }
@@ -58,6 +47,10 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function normalizeColor(color) {
+  return INK_COLORS.includes(color) ? color : 'charcoal';
+}
+
 function normalizeItems(items) {
   if (!Array.isArray(items)) return [];
   const valid = items
@@ -66,6 +59,7 @@ function normalizeItems(items) {
       id: typeof item.id === 'string' && item.id ? item.id : makeId('item'),
       text: item.text.trim().slice(0, 140),
       quantity: typeof item.quantity === 'string' ? item.quantity.trim().slice(0, 24) : '',
+      color: normalizeColor(item.color),
       checked: Boolean(item.checked),
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
       order: Number.isFinite(item.order) ? item.order : idx,
@@ -88,25 +82,133 @@ function normalizeReminder(reminder) {
   };
 }
 
+function normalizeTheme(rawTheme) {
+  if (ALL_THEMES.includes(rawTheme)) return rawTheme;
+  // Migrate v1 values cleanly
+  if (rawTheme === 'dark') return 'charred';
+  return 'papyrus';
+}
+
+function normalizeFontStyle(rawFont) {
+  if (FONT_STYLES.includes(rawFont)) return rawFont;
+  if (rawFont === 'print') return 'sans';
+  return 'handwriting';
+}
+
+function normalizeTextSize(rawSize) {
+  if (TEXT_SIZES.includes(rawSize)) return rawSize;
+  if (rawSize === 'large') return 'l';
+  return 'm';
+}
+
 function normalizeSettings(settings) {
   const s = settings && typeof settings === 'object' ? settings : {};
-  const theme = ['system', 'light', 'dark'].includes(s.theme) ? s.theme : 'system';
-  const fontStyle = ['handwriting', 'print'].includes(s.fontStyle) ? s.fontStyle : 'handwriting';
-  const textSize = ['normal', 'large'].includes(s.textSize) ? s.textSize : 'normal';
+  const theme = normalizeTheme(s.theme);
+  const lastLightTheme = LIGHT_THEMES.includes(s.lastLightTheme)
+    ? s.lastLightTheme
+    : LIGHT_THEMES.includes(theme)
+      ? theme
+      : 'papyrus';
+  const fontStyle = normalizeFontStyle(s.fontStyle);
+  const textSize = normalizeTextSize(s.textSize);
   const strikeStyle = ['hand', 'line'].includes(s.strikeStyle) ? s.strikeStyle : 'hand';
-  return { theme, fontStyle, textSize, strikeStyle };
+  const soundEnabled = Boolean(s.soundEnabled);
+  return { theme, lastLightTheme, fontStyle, textSize, strikeStyle, soundEnabled };
+}
+
+function normalizeTemplates(templates) {
+  if (!Array.isArray(templates)) return [];
+  return templates
+    .filter((t) => t && typeof t === 'object' && typeof t.name === 'string' && t.name.trim())
+    .map((t) => ({
+      id: typeof t.id === 'string' && t.id ? t.id : makeId('tpl'),
+      name: t.name.trim().slice(0, 60),
+      createdAt: typeof t.createdAt === 'string' ? t.createdAt : new Date().toISOString(),
+      items: Array.isArray(t.items)
+        ? t.items
+            .filter((it) => it && typeof it.text === 'string' && it.text.trim())
+            .map((it) => ({
+              text: it.text.trim().slice(0, 140),
+              quantity: typeof it.quantity === 'string' ? it.quantity.trim().slice(0, 24) : '',
+              color: normalizeColor(it.color),
+            }))
+        : [],
+    }));
+}
+
+function normalizeHistory(history, lists = []) {
+  const seen = new Set();
+  const out = [];
+  const pushUnique = (raw) => {
+    if (typeof raw !== 'string') return;
+    const clean = raw.trim().slice(0, 140);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  if (Array.isArray(history)) {
+    for (const entry of history) {
+      pushUnique(entry);
+      if (out.length >= MAX_HISTORY) return out;
+    }
+  }
+
+  // Ensure items currently in lists are also searchable in autocomplete
+  for (const list of lists) {
+    if (!list || !Array.isArray(list.items)) continue;
+    for (const item of list.items) {
+      pushUnique(item.text);
+      if (out.length >= MAX_HISTORY) return out;
+    }
+  }
+  return out;
+}
+
+export function recordHistory(history, text) {
+  const clean = (text || '').trim().slice(0, 140);
+  if (!clean) return Array.isArray(history) ? history : [];
+  const key = clean.toLowerCase();
+  const base = Array.isArray(history) ? history : [];
+  return [clean, ...base.filter((entry) => entry.toLowerCase() !== key)].slice(0, MAX_HISTORY);
+}
+
+export function getAutocompleteSuggestions(history, query, limit = 5) {
+  const raw = (query || '').trim();
+  if (!raw) return [];
+  // Match against the item text portion even when user starts with "2x "
+  const parsed = parseQuickAdd(raw);
+  const needle = (parsed.text || raw).toLowerCase();
+  if (!needle) return [];
+
+  const list = Array.isArray(history) ? history : [];
+  const startsWith = [];
+  const contains = [];
+
+  for (const entry of list) {
+    const lower = entry.toLowerCase();
+    if (lower === needle) continue;
+    if (lower.startsWith(needle)) {
+      startsWith.push(entry);
+    } else if (lower.includes(needle)) {
+      contains.push(entry);
+    }
+  }
+  return [...startsWith, ...contains].slice(0, limit);
 }
 
 function makeSeedList() {
   const now = Date.now();
   const listId = makeId('list');
   const seedItems = [
-    { text: 'Sourdough bread', quantity: '1 loaf', checked: false },
-    { text: 'Whole milk', quantity: '2x', checked: true },
-    { text: 'Honeycrisp apples', quantity: '6', checked: false },
-    { text: 'Pasture-raised eggs', quantity: '1 doz', checked: true },
-    { text: 'Extra virgin olive oil', quantity: '', checked: false },
-    { text: 'Fresh basil bunch', quantity: '1', checked: false },
+    { text: 'Sourdough bread', quantity: '1 loaf', color: 'charcoal', checked: false },
+    { text: 'Whole milk', quantity: '2x', color: 'charcoal', checked: true },
+    { text: 'Honeycrisp apples', quantity: '6', color: 'forest', checked: false },
+    { text: 'Pasture-raised eggs', quantity: '1 doz', color: 'charcoal', checked: true },
+    { text: 'Extra virgin olive oil', quantity: '', color: 'crimson', checked: false },
+    { text: 'Fresh basil bunch', quantity: '1', color: 'charcoal', checked: false },
   ];
 
   return {
@@ -118,6 +220,7 @@ function makeSeedList() {
       id: makeId('item'),
       text: item.text,
       quantity: item.quantity,
+      color: item.color,
       checked: item.checked,
       createdAt: new Date(now - (seedItems.length - idx) * 60000).toISOString(),
       order: idx,
@@ -131,11 +234,15 @@ export function createDefaultState() {
     schemaVersion: SCHEMA_VERSION,
     activeListId: seed.id,
     lists: [seed],
+    templates: [],
+    history: seed.items.map((i) => i.text),
     settings: {
-      theme: 'system',
+      theme: 'papyrus',
+      lastLightTheme: 'papyrus',
       fontStyle: 'handwriting',
-      textSize: 'normal',
+      textSize: 'm',
       strikeStyle: 'hand',
+      soundEnabled: false,
     },
   };
 }
@@ -174,18 +281,23 @@ export function migrateState(raw) {
     schemaVersion: SCHEMA_VERSION,
     activeListId,
     lists,
+    templates: normalizeTemplates(raw.templates),
+    history: normalizeHistory(raw.history, lists),
     settings: normalizeSettings(raw.settings),
   };
 }
 
 export function syncColorSchemeMeta(theme) {
+  const normalized = normalizeTheme(theme);
+  const scheme = normalized === 'charred' ? 'dark' : 'light';
+  safeSetItem(THEME_PRESET_KEY, normalized);
+  safeSetItem(COLOR_SCHEME_KEY, scheme);
+
   const meta = document.querySelector('meta[name="color-scheme"]');
-  if (theme === 'light' || theme === 'dark') {
-    safeSetItem(COLOR_SCHEME_KEY, theme);
-    if (meta) meta.setAttribute('content', theme);
-  } else {
-    safeRemoveItem(COLOR_SCHEME_KEY);
-    if (meta) meta.setAttribute('content', 'light dark');
+  if (meta) meta.setAttribute('content', scheme);
+
+  if (document.documentElement) {
+    document.documentElement.dataset.theme = normalized;
   }
 }
 
@@ -207,13 +319,6 @@ export function loadState() {
     return state;
   }
 
-  // Respect explicit color-scheme override if present
-  const storedScheme = safeGetItem(COLOR_SCHEME_KEY);
-  if (storedScheme === 'light' || storedScheme === 'dark') {
-    state.settings.theme = storedScheme;
-  } else {
-    state.settings.theme = 'system';
-  }
   return state;
 }
 
@@ -222,6 +327,8 @@ export function saveState(state) {
     schemaVersion: SCHEMA_VERSION,
     activeListId: state.activeListId,
     lists: state.lists,
+    templates: normalizeTemplates(state.templates),
+    history: normalizeHistory(state.history, []),
     settings: normalizeSettings(state.settings),
   };
   safeSetItem(STORAGE_KEY, JSON.stringify(normalized));
@@ -234,8 +341,7 @@ export function getActiveList(state) {
 
 export function setActiveList(state, listId) {
   if (!state.lists.some((l) => l.id === listId)) return state;
-  const next = { ...state, activeListId: listId };
-  return saveState(next);
+  return saveState({ ...state, activeListId: listId });
 }
 
 export function getRemainingCount(list) {
@@ -252,22 +358,20 @@ export function createList(state, name) {
     reminder: null,
     items: [],
   };
-  const next = {
+  return saveState({
     ...state,
     activeListId: newList.id,
     lists: [...state.lists, newList],
-  };
-  return saveState(next);
+  });
 }
 
 export function renameList(state, listId, newName) {
   const trimmed = (newName || '').trim().slice(0, 60);
   if (!trimmed) return state;
-  const next = {
+  return saveState({
     ...state,
     lists: state.lists.map((l) => (l.id === listId ? { ...l, name: trimmed } : l)),
-  };
-  return saveState(next);
+  });
 }
 
 export function duplicateList(state, listId) {
@@ -282,6 +386,7 @@ export function duplicateList(state, listId) {
     items: source.items.map((item, idx) => ({
       ...item,
       id: makeId('item'),
+      color: normalizeColor(item.color),
       createdAt: now,
       order: idx,
     })),
@@ -289,12 +394,11 @@ export function duplicateList(state, listId) {
   const sourceIdx = state.lists.findIndex((l) => l.id === listId);
   const lists = [...state.lists];
   lists.splice(sourceIdx + 1, 0, copy);
-  const next = {
+  return saveState({
     ...state,
     activeListId: copy.id,
     lists,
-  };
-  return saveState(next);
+  });
 }
 
 export function deleteList(state, listId) {
@@ -328,13 +432,77 @@ export function deleteList(state, listId) {
   });
 }
 
-// Parse quick-add input like "2x Milk", "2× Milk", "3 lb Tomatoes", "1/2 doz Bagels"
-// Leaves plain items like "Olive oil" or "7up" untouched.
+// Templates for recurring weekly lists
+export function saveListAsTemplate(state, listId, templateName) {
+  const list = state.lists.find((l) => l.id === listId);
+  if (!list) return state;
+  const name = (templateName || list.name).trim().slice(0, 60) || 'Template';
+  const tpl = {
+    id: makeId('tpl'),
+    name,
+    createdAt: new Date().toISOString(),
+    items: list.items.map((it) => ({
+      text: it.text,
+      quantity: it.quantity || '',
+      color: normalizeColor(it.color),
+    })),
+  };
+  return saveState({
+    ...state,
+    templates: [tpl, ...(state.templates || [])],
+  });
+}
+
+export function createListFromTemplate(state, templateId) {
+  const tpl = (state.templates || []).find((t) => t.id === templateId);
+  if (!tpl) return state;
+  const now = new Date().toISOString();
+  const newList = {
+    id: makeId('list'),
+    name: tpl.name,
+    createdAt: now,
+    reminder: null,
+    items: tpl.items.map((it, idx) => ({
+      id: makeId('item'),
+      text: it.text,
+      quantity: it.quantity || '',
+      color: normalizeColor(it.color),
+      checked: false,
+      createdAt: now,
+      order: idx,
+    })),
+  };
+  return saveState({
+    ...state,
+    activeListId: newList.id,
+    lists: [...state.lists, newList],
+  });
+}
+
+export function deleteTemplate(state, templateId) {
+  return saveState({
+    ...state,
+    templates: (state.templates || []).filter((t) => t.id !== templateId),
+  });
+}
+
+// Smart quick-add parser:
+// Handles "2x milk", "2× milk", "x2 milk", "milk (2)", "milk (2x)", "milk (3 lb)",
+// "2 lb tomatoes", "1/2 doz bagels", "2 apples", while leaving "7up" intact.
 export function parseQuickAdd(raw) {
   const trimmed = (raw || '').trim();
   if (!trimmed) return { quantity: '', text: '' };
 
-  // Pattern 1: "2x Milk", "2× Milk", "12x Eggs", "1.5x Cream"
+  // Pattern 1: trailing parenthetical quantity e.g. "milk (2)", "apples (6)", "tomatoes (2 lb)", "milk (2x)"
+  const parenMatch = trimmed.match(/^(.+?)\s*\(\s*(\d+(?:[./]\d+)?(?:\s*(?:x|×|lbs?|oz|g|kg|ml|l|doz|dozen|packs?|pk|bags?|box(?:es)?|cans?|jars?|bottles?|loaves?|loaf|bunch(?:es)?|cups?|tbsp|tsp|qt|gal|pt|pcs?))?)\s*\)\s*$/i);
+  if (parenMatch) {
+    return {
+      quantity: parenMatch[2].replace('×', 'x').replace(/\s+/g, ' ').trim(),
+      text: parenMatch[1].trim(),
+    };
+  }
+
+  // Pattern 2: "2x milk", "2× milk", "1.5x cream"
   const multMatch = trimmed.match(/^(\d+(?:[./]\d+)?)\s*[x×]\s+(.+)$/i);
   if (multMatch) {
     return {
@@ -343,7 +511,16 @@ export function parseQuickAdd(raw) {
     };
   }
 
-  // Pattern 2: "2 lb Tomatoes", "1 doz Eggs", "500 g Pasta", "1/2 cup Sugar", "2 cans Beans"
+  // Pattern 3: "x2 milk", "×3 eggs"
+  const prefixMultMatch = trimmed.match(/^[x×]\s*(\d+(?:[./]\d+)?)\s+(.+)$/i);
+  if (prefixMultMatch) {
+    return {
+      quantity: `${prefixMultMatch[1]}x`,
+      text: prefixMultMatch[2].trim(),
+    };
+  }
+
+  // Pattern 4: "2 lb tomatoes", "1 doz eggs", "500 g pasta"
   const unitMatch = trimmed.match(
     /^(\d+(?:[./]\d+)?)\s+(lbs?|oz|g|kg|ml|l|doz|dozen|packs?|pk|bags?|box(?:es)?|cans?|jars?|bottles?|loaves?|loaf|bunch(?:es)?|cups?|tbsp|tsp|qt|gal|pt|pcs?)\s+(.+)$/i
   );
@@ -354,7 +531,7 @@ export function parseQuickAdd(raw) {
     };
   }
 
-  // Pattern 3: "2 Apples", "6 Oranges" (space required, so "7up" stays intact)
+  // Pattern 5: "2 apples", "6 oranges" (space required so "7up" stays intact)
   const numMatch = trimmed.match(/^(\d+(?:[./]\d+)?)\s+(.+)$/);
   if (numMatch) {
     return {
@@ -366,13 +543,15 @@ export function parseQuickAdd(raw) {
   return { quantity: '', text: trimmed };
 }
 
-export function addItem(state, listId, { text, quantity = '' }) {
+export function addItem(state, listId, { text, quantity = '', color = 'charcoal' }) {
   const cleanText = (text || '').trim().slice(0, 140);
   if (!cleanText) return state;
   const cleanQty = (quantity || '').trim().slice(0, 24);
+  const cleanColor = normalizeColor(color);
 
   const next = {
     ...state,
+    history: recordHistory(state.history, cleanText),
     lists: state.lists.map((list) => {
       if (list.id !== listId) return list;
       const items = [
@@ -381,6 +560,7 @@ export function addItem(state, listId, { text, quantity = '' }) {
           id: makeId('item'),
           text: cleanText,
           quantity: cleanQty,
+          color: cleanColor,
           checked: false,
           createdAt: new Date().toISOString(),
           order: list.items.length,
@@ -392,19 +572,27 @@ export function addItem(state, listId, { text, quantity = '' }) {
   return saveState(next);
 }
 
-export function editItem(state, listId, itemId, { text, quantity }) {
+export function editItem(state, listId, itemId, { text, quantity, color }) {
   const cleanText = (text || '').trim().slice(0, 140);
   if (!cleanText) return state;
   const cleanQty = (quantity || '').trim().slice(0, 24);
 
   const next = {
     ...state,
+    history: recordHistory(state.history, cleanText),
     lists: state.lists.map((list) => {
       if (list.id !== listId) return list;
       return {
         ...list,
         items: list.items.map((item) =>
-          item.id === itemId ? { ...item, text: cleanText, quantity: cleanQty } : item
+          item.id === itemId
+            ? {
+                ...item,
+                text: cleanText,
+                quantity: cleanQty,
+                color: color ? normalizeColor(color) : normalizeColor(item.color),
+              }
+            : item
         ),
       };
     }),
@@ -412,12 +600,65 @@ export function editItem(state, listId, itemId, { text, quantity }) {
   return saveState(next);
 }
 
-export function toggleItem(state, listId, itemId) {
-  const next = {
+export function setItemColor(state, listId, itemId, color) {
+  const cleanColor = normalizeColor(color);
+  return saveState({
     ...state,
     lists: state.lists.map((list) => {
       if (list.id !== listId) return list;
-      // Toggle strictly in place; preserve order
+      return {
+        ...list,
+        items: list.items.map((item) =>
+          item.id === itemId ? { ...item, color: cleanColor } : item
+        ),
+      };
+    }),
+  });
+}
+
+function stepQuantityString(current, delta) {
+  const q = (current || '').trim();
+  if (!q) {
+    return delta > 0 ? '1' : '';
+  }
+
+  // Matches "2", "2x", "2 lb", "1.5 oz"
+  const m = q.match(/^(\d+(?:\.\d+)?)(\s*.*)$/);
+  if (!m) {
+    return delta > 0 ? '2' : '';
+  }
+  const num = parseFloat(m[1]);
+  const suffix = m[2];
+  const nextNum = Math.round((num + delta) * 10) / 10;
+  if (nextNum <= 0) {
+    return '';
+  }
+  const numStr = Number.isInteger(nextNum) ? String(nextNum) : String(nextNum);
+  return `${numStr}${suffix}`;
+}
+
+export function adjustItemQuantity(state, listId, itemId, delta) {
+  return saveState({
+    ...state,
+    lists: state.lists.map((list) => {
+      if (list.id !== listId) return list;
+      return {
+        ...list,
+        items: list.items.map((item) =>
+          item.id === itemId
+            ? { ...item, quantity: stepQuantityString(item.quantity, delta) }
+            : item
+        ),
+      };
+    }),
+  });
+}
+
+export function toggleItem(state, listId, itemId) {
+  return saveState({
+    ...state,
+    lists: state.lists.map((list) => {
+      if (list.id !== listId) return list;
       return {
         ...list,
         items: list.items.map((item) =>
@@ -425,8 +666,7 @@ export function toggleItem(state, listId, itemId) {
         ),
       };
     }),
-  };
-  return saveState(next);
+  });
 }
 
 export function deleteItem(state, listId, itemId) {
@@ -474,11 +714,10 @@ export function moveItemToIndex(state, listId, itemId, toIndex) {
   reordered.splice(clamped, 0, moved);
   const normalized = reordered.map((item, idx) => ({ ...item, order: idx }));
 
-  const next = {
+  return saveState({
     ...state,
     lists: state.lists.map((l) => (l.id === listId ? { ...l, items: normalized } : l)),
-  };
-  return saveState(next);
+  });
 }
 
 export function uncheckAll(state, listId) {
@@ -529,18 +768,17 @@ export function clearChecked(state, listId) {
 
 export function restoreListItems(state, listId, previousItems) {
   if (!Array.isArray(previousItems)) return state;
-  const next = {
+  return saveState({
     ...state,
     lists: state.lists.map((l) =>
       l.id === listId ? { ...l, items: normalizeItems(clone(previousItems)) } : l
     ),
-  };
-  return saveState(next);
+  });
 }
 
 export function restoreDeletedItem(state, listId, item, index) {
   if (!item) return state;
-  const next = {
+  return saveState({
     ...state,
     lists: state.lists.map((l) => {
       if (l.id !== listId) return l;
@@ -550,21 +788,23 @@ export function restoreDeletedItem(state, listId, item, index) {
       items.splice(targetIdx, 0, clone(item));
       return { ...l, items: items.map((it, idx) => ({ ...it, order: idx })) };
     }),
-  };
-  return saveState(next);
+  });
 }
 
 export function setListReminder(state, listId, reminder) {
   const normalized = reminder ? normalizeReminder(reminder) : null;
-  const next = {
+  return saveState({
     ...state,
     lists: state.lists.map((l) => (l.id === listId ? { ...l, reminder: normalized } : l)),
-  };
-  return saveState(next);
+  });
 }
 
 export function updateSettings(state, patch) {
-  const merged = normalizeSettings({ ...state.settings, ...patch });
+  const nextRaw = { ...state.settings, ...patch };
+  if (patch && Object.hasOwn(patch, 'theme') && LIGHT_THEMES.includes(patch.theme)) {
+    nextRaw.lastLightTheme = patch.theme;
+  }
+  const merged = normalizeSettings(nextRaw);
   if (patch && Object.hasOwn(patch, 'theme')) {
     syncColorSchemeMeta(merged.theme);
   }
@@ -572,6 +812,16 @@ export function updateSettings(state, patch) {
     ...state,
     settings: merged,
   });
+}
+
+export function formatUncheckedPlainText(list) {
+  if (!list) return '';
+  const unchecked = list.items.filter((item) => !item.checked);
+  if (unchecked.length === 0) return '';
+  const lines = unchecked.map((item) =>
+    item.quantity ? `- ${item.quantity} ${item.text}` : `- ${item.text}`
+  );
+  return `${list.name}\n${lines.join('\n')}`;
 }
 
 export function exportStateJSON(state) {

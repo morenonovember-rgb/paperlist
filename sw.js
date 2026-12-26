@@ -1,6 +1,6 @@
 // PaperList — Lightweight offline-first Service Worker
 
-const SHELL_CACHE = 'paperlist-shell-v3';
+const SHELL_CACHE = 'paperlist-shell-v4';
 const FONT_CACHE = 'paperlist-fonts-v1';
 
 const APP_SHELL = [

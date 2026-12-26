@@ -1,13 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="papyrus">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <script>
     try {
-      var savedScheme = localStorage.getItem("color-scheme");
-      document.querySelector('meta[name="color-scheme"]').content = savedScheme === "light" || savedScheme === "dark" ? savedScheme : "light dark";
+      var savedPreset = localStorage.getItem("paperlist-theme");
+      var allowed = ["papyrus", "charred", "linen", "legal"];
+      var preset = allowed.indexOf(savedPreset) !== -1 ? savedPreset : "papyrus";
+      document.documentElement.setAttribute("data-theme", preset);
+      document.querySelector('meta[name="color-scheme"]').content = preset === "charred" ? "dark" : "light";
     } catch (e) {}
   </script>
   <meta name="theme-color" content="#F2E6CE">
@@ -25,11 +28,11 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kalam:wght@400;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kalam:wght@400;700&family=Patrick+Hand&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="./styles.css">
 </head>
-<body data-font="handwriting" data-size="normal" data-strike="hand">
+<body data-font="handwriting" data-size="m" data-strike="hand">
   <!-- Tactile paper grain and outer-edge-only vignette overlays -->
   <div id="paper-grain" aria-hidden="true"></div>
   <div id="paper-vignette" aria-hidden="true"></div>
@@ -52,15 +55,21 @@
         </div>
 
         <div class="header-actions">
-          <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Toggle light or dark parchment" title="Toggle theme">
+          <button id="copy-unchecked-btn" type="button" class="icon-btn" aria-label="Copy unchecked items" title="Copy unchecked items">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+          </button>
+
+          <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Switch between light paper and charred dark" title="Toggle theme">
             <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
             <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"/>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/>
             </svg>
-            <span class="sr-only">Switch theme</span>
           </button>
 
           <button id="wake-lock-btn" type="button" class="icon-btn" aria-pressed="false" aria-label="Keep screen awake" title="Keep screen awake">
@@ -98,13 +107,14 @@
       <ul id="item-list" class="item-list" aria-label="Shopping list items"></ul>
       <div id="empty-state" class="empty-state" hidden>
         <p class="empty-state-title">Fresh sheet</p>
-        <p class="empty-state-text">Add an item below — try typing <strong>2x Milk</strong> or <strong>6 Apples</strong>.</p>
+        <p class="empty-state-text">Add an item below — try <strong>2x milk</strong> or <strong>apples (6)</strong>.</p>
       </div>
     </main>
   </div>
 
-  <!-- Sticky Bottom Quick-Add Bar -->
+  <!-- Sticky Bottom Quick-Add Bar with Inline Autocomplete History -->
   <div class="quick-add-bar">
+    <div id="autocomplete-bar" class="autocomplete-bar" hidden aria-label="Item suggestions"></div>
     <form id="quick-add-form" class="quick-add-form" autocomplete="off">
       <label for="quick-add-input" class="sr-only">Add item to list</label>
       <input
@@ -113,7 +123,7 @@
         type="text"
         inputmode="text"
         enterkeyhint="done"
-        placeholder="Add item (e.g. 2x Milk)"
+        placeholder="Add item (e.g. 2x milk, apples (6))"
         maxlength="140"
       >
       <button type="submit" class="quick-add-btn" aria-label="Add item">
@@ -127,20 +137,12 @@
   <!-- List Actions Popover Menu -->
   <ul id="actions-menu" class="actions-menu" popover aria-label="List actions">
     <li>
-      <button type="button" class="menu-item-btn" data-action="reminder">
+      <button type="button" class="menu-item-btn" data-action="copy-unchecked">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
-          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          <rect x="9" y="9" width="13" height="13" rx="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
         </svg>
-        <span>Reminder &amp; Calendar</span>
-      </button>
-    </li>
-    <li>
-      <button type="button" class="menu-item-btn" data-action="reorder">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M7 15l5 5 5-5M7 9l5-5 5 5"/>
-        </svg>
-        <span id="reorder-menu-label">Reorder Items</span>
+        <span>Copy Unchecked</span>
       </button>
     </li>
     <li>
@@ -159,7 +161,43 @@
           <path d="M8 6V4h8v2"/>
           <path d="M19 6l-1 14H6L5 6"/>
         </svg>
-        <span>Clear Checked</span>
+        <span>Clear Completed</span>
+      </button>
+    </li>
+    <li class="menu-divider" aria-hidden="true"></li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="save-template">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>Save as Template</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="open-templates">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6"/>
+          <path d="M12 18v-6M9 15h6"/>
+        </svg>
+        <span>New from Template</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="reminder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+        <span>Reminder &amp; Calendar</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="menu-item-btn" data-action="reorder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 15l5 5 5-5M7 9l5-5 5 5"/>
+        </svg>
+        <span id="reorder-menu-label">Reorder Items</span>
       </button>
     </li>
     <li class="menu-divider" aria-hidden="true"></li>
@@ -217,27 +255,52 @@
 
     <div class="dialog-body">
       <div class="settings-section-label">
-        <span class="field-label">Paper Theme</span>
-        <div class="seg-group" role="group" aria-label="Paper theme">
-          <button type="button" class="seg-btn" data-setting="theme" data-value="system" id="theme-system-btn">System</button>
-          <button type="button" class="seg-btn" data-setting="theme" data-value="light">Light</button>
-          <button type="button" class="seg-btn" data-setting="theme" data-value="dark">Dark</button>
+        <span class="field-label">Stationery Theme</span>
+        <div class="theme-grid" role="group" aria-label="Stationery theme">
+          <button type="button" class="theme-card" data-setting="theme" data-value="papyrus">
+            <span class="theme-swatch theme-swatch--papyrus" aria-hidden="true"><span>Aa</span></span>
+            <span class="theme-card-label">Aged Papyrus</span>
+          </button>
+          <button type="button" class="theme-card" data-setting="theme" data-value="charred">
+            <span class="theme-swatch theme-swatch--charred" aria-hidden="true"><span>Aa</span></span>
+            <span class="theme-card-label">Charred Dark</span>
+          </button>
+          <button type="button" class="theme-card" data-setting="theme" data-value="linen">
+            <span class="theme-swatch theme-swatch--linen" aria-hidden="true"><span>Aa</span></span>
+            <span class="theme-card-label">Fresh Linen</span>
+          </button>
+          <button type="button" class="theme-card" data-setting="theme" data-value="legal">
+            <span class="theme-swatch theme-swatch--legal" aria-hidden="true"><span>Aa</span></span>
+            <span class="theme-card-label">Legal Pad</span>
+          </button>
         </div>
       </div>
 
       <div class="settings-section-label">
-        <span class="field-label">Font Style</span>
-        <div class="seg-group" role="group" aria-label="Font style">
-          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="handwriting">Handwriting</button>
-          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="print">Clean Print</button>
+        <span class="field-label">Font Pairing</span>
+        <div class="seg-group" role="group" aria-label="Font pairing">
+          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="handwriting">Script</button>
+          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="marker">Neat Print</button>
+          <button type="button" class="seg-btn" data-setting="fontStyle" data-value="sans">Clean Sans</button>
         </div>
       </div>
 
-      <div class="settings-section-label">
-        <span class="field-label">Text Size</span>
-        <div class="seg-group" role="group" aria-label="Text size">
-          <button type="button" class="seg-btn" data-setting="textSize" data-value="normal">Normal</button>
-          <button type="button" class="seg-btn" data-setting="textSize" data-value="large">Large</button>
+      <div class="field-row">
+        <div class="settings-section-label">
+          <span class="field-label">Text Size</span>
+          <div class="seg-group" role="group" aria-label="Text size">
+            <button type="button" class="seg-btn" data-setting="textSize" data-value="s">S</button>
+            <button type="button" class="seg-btn" data-setting="textSize" data-value="m">M</button>
+            <button type="button" class="seg-btn" data-setting="textSize" data-value="l">L</button>
+          </div>
+        </div>
+
+        <div class="settings-section-label">
+          <span class="field-label">Pencil Sound</span>
+          <div class="seg-group" role="group" aria-label="Pencil scribble sound">
+            <button type="button" class="seg-btn" data-setting="soundEnabled" data-value="false">Off</button>
+            <button type="button" class="seg-btn" data-setting="soundEnabled" data-value="true">On</button>
+          </div>
         </div>
       </div>
 
@@ -256,8 +319,27 @@
           <button id="import-json-btn" type="button" class="btn">Import JSON</button>
         </div>
         <input id="import-json-input" type="file" accept="application/json,.json" hidden>
-        <p class="settings-hint">All lists stay on this device in localStorage. Export a JSON copy anytime to back up or move lists.</p>
+        <p class="settings-hint">All lists, ink highlights, templates, and autocomplete history stay on this device in localStorage.</p>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Templates Dialog (Save / New from Template) -->
+  <dialog id="templates-dialog" class="sheet-dialog" closedby="any" aria-labelledby="templates-title">
+    <div class="dialog-header">
+      <h1 id="templates-title" class="dialog-title">List Templates</h1>
+      <button type="button" class="icon-btn" data-close-dialog="templates-dialog" aria-label="Close templates">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="dialog-body">
+      <p class="dialog-desc">Reuse recurring weekly lists in one tap.</p>
+      <ul id="template-list" class="template-list"></ul>
+      <p id="template-empty" class="settings-hint" hidden>No templates saved yet. Save your active list below to reuse it anytime.</p>
+      <button id="save-current-template-btn" type="button" class="btn btn--primary">Save current list as template</button>
     </div>
   </dialog>
 
@@ -324,7 +406,7 @@
       <div class="dialog-body">
         <label class="field">
           <span class="field-label">List Name</span>
-          <input id="list-name-input" class="text-input" type="text" maxlength="60" placeholder="e.g. Farmers Market" required autofocus>
+          <input id="list-name-input" class="text-input" type="text" maxlength="60" placeholder="e.g. Weekly Essentials" required autofocus>
         </label>
       </div>
       <div class="dialog-footer">
